@@ -144,6 +144,35 @@ function buildFlightId(raw: RawAviationStackFlight, index: number): string {
   return `flight-${dep}-${arr}-${index}`;
 }
 
+function titleCaseAirline(name: string): string {
+  return name
+    .trim()
+    .split(/\s+/)
+    .map((w) => (w.length > 0 ? w[0].toUpperCase() + w.slice(1) : w))
+    .join(" ");
+}
+
+function physicalAircraftKey(raw: RawAviationStackFlight): string | null {
+  const icao24 = raw.aircraft?.icao24?.trim().toUpperCase();
+  if (icao24) return `icao24:${icao24}`;
+
+  const opFlight = raw.flight?.codeshared?.flight_iata?.trim().toUpperCase();
+  const dep = raw.departure?.iata?.trim().toUpperCase() ?? "";
+  const arr = raw.arrival?.iata?.trim().toUpperCase() ?? "";
+  if (opFlight) return `op:${opFlight}:${dep}:${arr}`;
+
+  const live = raw.live;
+  if (
+    live &&
+    typeof live.latitude === "number" &&
+    typeof live.longitude === "number"
+  ) {
+    return `pos:${live.latitude.toFixed(4)},${live.longitude.toFixed(4)},${Math.round(live.altitude ?? 0)}`;
+  }
+
+  return null;
+}
+
 export function normalizeAndFilterAviationStackFlights(params: {
   rawFlights: RawAviationStackFlight[];
   observerLat: number;
@@ -157,7 +186,7 @@ export function normalizeAndFilterAviationStackFlights(params: {
 } {
   const { rawFlights, observerLat, observerLon, radiusKm } = params;
   const seen = new Set<string>();
-  const flights: TrackedFlight[] = [];
+  const flightsByPhysicalKey = new Map<string, { flight: TrackedFlight; isCodeshare: boolean }>();
   const unlocatedFlights: UnlocatedFlightSummary[] = [];
   let withLiveTelemetry = 0;
 
@@ -167,8 +196,8 @@ export function normalizeAndFilterAviationStackFlights(params: {
     if (seen.has(id)) continue;
     seen.add(id);
 
-    const airlineName = raw.airline?.name?.trim() || "Unknown Airline";
-    const flightNumber =
+    const rawAirlineName = raw.airline?.name?.trim() || "Unknown Airline";
+    const rawFlightNumber =
       raw.flight?.iata?.trim() ||
       raw.flight?.icao?.trim() ||
       raw.flight?.number?.trim() ||
@@ -186,8 +215,8 @@ export function normalizeAndFilterAviationStackFlights(params: {
       if (unlocatedFlights.length < 25) {
         unlocatedFlights.push({
           id,
-          airlineName,
-          flightNumber,
+          airlineName: rawAirlineName,
+          flightNumber: rawFlightNumber,
           departureIata: raw.departure?.iata ?? null,
           departureAirport: raw.departure?.airport ?? null,
           arrivalIata: raw.arrival?.iata ?? null,
@@ -212,22 +241,33 @@ export function normalizeAndFilterAviationStackFlights(params: {
 
     if (distanceKm > radiusKm) continue;
 
-    flights.push({
-      id,
+    const isCodeshare = Boolean(raw.flight?.codeshared?.flight_iata);
+    const operatingFlightNum = raw.flight?.codeshared?.flight_iata?.trim().toUpperCase();
+    const operatingAirline = raw.flight?.codeshared?.airline_name?.trim()
+      ? titleCaseAirline(raw.flight.codeshared.airline_name)
+      : null;
+
+    const displayFlightNumber = operatingFlightNum || rawFlightNumber;
+    const displayAirlineName = operatingAirline || rawAirlineName;
+
+    const tracked: TrackedFlight = {
+      id: operatingFlightNum
+        ? `${operatingFlightNum}-${raw.departure?.iata ?? "UNK"}-${raw.arrival?.iata ?? "UNK"}`
+        : id,
       flightStatus: raw.flight_status ?? "active",
       flightDate: raw.flight_date ?? null,
       airline: {
-        name: airlineName,
-        iata: raw.airline?.iata ?? null,
+        name: displayAirlineName,
+        iata: operatingFlightNum ? operatingFlightNum.slice(0, 2) : (raw.airline?.iata ?? null),
         icao: raw.airline?.icao ?? null,
       },
-      flightNumber,
-      iataCode: raw.flight?.iata ?? null,
+      flightNumber: displayFlightNumber,
+      iataCode: operatingFlightNum ?? raw.flight?.iata ?? null,
       icaoCode: raw.flight?.icao ?? null,
-      codeshared: raw.flight?.codeshared
+      codeshared: isCodeshare
         ? {
-            airlineName: raw.flight.codeshared.airline_name ?? null,
-            flightIata: raw.flight.codeshared.flight_iata ?? null,
+            airlineName: rawAirlineName,
+            flightIata: rawFlightNumber,
           }
         : null,
       aircraft: {
@@ -254,18 +294,28 @@ export function normalizeAndFilterAviationStackFlights(params: {
           Number.isFinite(live.speed_horizontal)
             ? live.speed_horizontal
             : 0,
+        // AviationStack reports speed_vertical in km/h (same as speed_horizontal); convert to m/s
         verticalSpeedMs:
           typeof live.speed_vertical === "number" && Number.isFinite(live.speed_vertical)
-            ? live.speed_vertical
+            ? live.speed_vertical / 3.6
             : 0,
         isGround: Boolean(live.is_ground),
         updatedAt: live.updated ?? null,
       },
       distanceKm: Math.round(distanceKm * 10) / 10,
-    });
+    };
+
+    const physKey = physicalAircraftKey(raw) ?? tracked.id;
+    const existing = flightsByPhysicalKey.get(physKey);
+    // Prefer the direct operating flight record over marketing codeshares of the same airframe
+    if (!existing || (existing.isCodeshare && !isCodeshare)) {
+      flightsByPhysicalKey.set(physKey, { flight: tracked, isCodeshare });
+    }
   }
 
-  flights.sort((a, b) => a.distanceKm - b.distanceKm);
+  const flights = Array.from(flightsByPhysicalKey.values())
+    .map((entry) => entry.flight)
+    .sort((a, b) => a.distanceKm - b.distanceKm);
 
   return {
     flights,

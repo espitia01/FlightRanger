@@ -126,6 +126,65 @@ describe("AviationStack flight normalization and GPS radius filtering", () => {
     expect(result.unlocatedFlights).toHaveLength(1);
     expect(result.unlocatedFlights[0].flightNumber).toBe("WN88");
   });
+
+  it("collapses multiple codeshares of the same airframe (icao24) and converts vertical speed km/h to m/s", () => {
+    const result = normalizeAndFilterAviationStackFlights({
+      observerLat: 37.62,
+      observerLon: -122.38,
+      radiusKm: 150,
+      rawFlights: [
+        {
+          flight_status: "active",
+          airline: { name: "Korean Air", iata: "KE", icao: "KAL" },
+          flight: {
+            number: "5388",
+            iata: "KE5388",
+            icao: "KAL5388",
+            codeshared: { airline_name: "delta air lines", flight_iata: "dl381" },
+          },
+          aircraft: { icao24: "A327EE" },
+          departure: { iata: "SFO" },
+          arrival: { iata: "AUS" },
+          live: {
+            latitude: 37.87,
+            longitude: -121.73,
+            altitude: 5768,
+            direction: 76.8,
+            speed_horizontal: 684.6,
+            speed_vertical: 36, // 36 km/h = 10 m/s
+            is_ground: false,
+          },
+        },
+        {
+          flight_status: "active",
+          airline: { name: "Air France", iata: "AF", icao: "AFR" },
+          flight: {
+            number: "2598",
+            iata: "AF2598",
+            icao: "AFR2598",
+            codeshared: { airline_name: "delta air lines", flight_iata: "dl381" },
+          },
+          aircraft: { icao24: "A327EE" },
+          departure: { iata: "SFO" },
+          arrival: { iata: "AUS" },
+          live: {
+            latitude: 37.87,
+            longitude: -121.73,
+            altitude: 5768,
+            direction: 76.8,
+            speed_horizontal: 684.6,
+            speed_vertical: 36,
+            is_ground: false,
+          },
+        },
+      ],
+    });
+
+    expect(result.flights).toHaveLength(1);
+    expect(result.flights[0].flightNumber).toBe("DL381");
+    expect(result.flights[0].airline.name).toBe("Delta Air Lines");
+    expect(result.flights[0].live.verticalSpeedMs).toBeCloseTo(10, 2);
+  });
 });
 
 describe("3D WGS84 aerospace projection and dead reckoning", () => {
